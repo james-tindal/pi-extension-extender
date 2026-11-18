@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { addPackage } from './add-package.ts'
-import type { Run } from './prepare-upstream.ts'
+import { REMOTE, type Run } from './prepare-upstream.ts'
 
 const EXTENDER = 'npm:pi-extension-extender'
 
@@ -26,8 +26,9 @@ function fakeRun(repositories: Record<string, string> = {}, defaultBranch = 'mai
   const run: Run = async (cwd, command, args) => {
     calls.push({ cwd, command, args })
     if (command === 'npm' && args[0] === 'view') return repositories[args[1]] ?? ''
+    if (command === 'git' && args[0] === 'rev-parse' && args[1] === '--abbrev-ref') return 'local'
+    if (command === 'git' && args[0] === 'remote') return REMOTE
     if (command === 'git' && args[0] === 'ls-remote') return `ref: refs/heads/${defaultBranch}\tHEAD\n0123456789abcdef0123456789abcdef01234567\tHEAD`
-    if (command === 'git' && args[0] === 'for-each-ref') return `extension-extender-upstream/${defaultBranch}`
     return ''
   }
   return { run, calls }
@@ -50,9 +51,13 @@ test('adds a git package to global settings, clones it, and returns the checkout
   const settings = JSON.parse(readFileSync(join(paths.agentDir, 'settings.json'), 'utf8'))
   assert.deepEqual(settings.packages, [EXTENDER, 'git:github.com/owner/repo'])
   assert.deepEqual(calls.map((call) => call.args), [
+    ['clone', 'https://github.com/owner/repo.git', 'repo'],
+    ['rev-parse', '--abbrev-ref', 'HEAD'],
+    ['remote'],
+    ['remote', 'set-url', REMOTE, 'https://github.com/owner/repo.git'],
     ['ls-remote', '--symref', 'https://github.com/owner/repo.git', 'HEAD'],
-    ['clone', '-b', 'main', 'https://github.com/owner/repo.git', 'repo'],
-    ['switch', '-c', 'local', 'main'],
+    ['fetch', '--no-tags', REMOTE, 'main'],
+    ['switch', '-c', 'local', '--track', `${REMOTE}/main`],
   ])
   assert.equal(checkout, join(paths.root, 'repo'))
 })
@@ -72,7 +77,7 @@ test('adds a local package to project settings without needing the extender in g
   await add(paths, run, 'add -l git:github.com/owner/repo')
   const project = JSON.parse(readFileSync(join(paths.cwd, '.pi', 'settings.json'), 'utf8'))
   assert.deepEqual(project.packages, ['git:github.com/owner/repo'])
-  assert.deepEqual(calls[1].args, ['clone', '-b', 'main', 'https://github.com/owner/repo.git', 'repo'])
+  assert.deepEqual(calls.at(-1)?.args, ['switch', '-c', 'local', '--track', `${REMOTE}/main`])
 })
 
 test('aborts when the checkout folder already exists, and writes nothing', async () => {
@@ -91,11 +96,7 @@ test('clones the package without duplicating an existing settings entry', async 
   const { run, calls } = fakeRun()
   const checkout = await add(paths, run, 'add git:github.com/owner/repo')
   assert.equal(readFileSync(join(paths.agentDir, 'settings.json'), 'utf8'), content)
-  assert.deepEqual(calls.map((call) => call.args), [
-    ['ls-remote', '--symref', 'https://github.com/owner/repo.git', 'HEAD'],
-    ['clone', '-b', 'main', 'https://github.com/owner/repo.git', 'repo'],
-    ['switch', '-c', 'local', 'main'],
-  ])
+  assert.deepEqual(calls.at(-1)?.args, ['switch', '-c', 'local', '--track', `${REMOTE}/main`])
   assert.equal(checkout, join(paths.root, 'repo'))
 })
 
@@ -104,16 +105,15 @@ test('uses the repository default branch when it is not main', async () => {
   const paths = setup({ global: content })
   const { run, calls } = fakeRun({}, 'trunk')
   await add(paths, run, 'add git:github.com/owner/repo')
-  assert.deepEqual(calls.at(-1)?.args, ['switch', '-c', 'local', 'trunk'])
-  assert.deepEqual(calls[1].args, ['clone', '-b', 'trunk', 'https://github.com/owner/repo.git', 'repo'])
+  assert.deepEqual(calls.at(-1)?.args, ['switch', '-c', 'local', '--track', `${REMOTE}/trunk`])
 })
 
 test('fails clearly when the repository default branch cannot be read', async () => {
   const content = JSON.stringify({ packages: [EXTENDER] })
   const paths = setup({ global: content })
   const { run, calls } = fakeRun({}, '')
-  await assert.rejects(add(paths, run, 'add git:github.com/owner/repo'), /Could not determine the default branch/)
-  assert.deepEqual(calls.map(({ command, args }) => [command, ...args]), [['git', 'ls-remote', '--symref', 'https://github.com/owner/repo.git', 'HEAD']])
+  await assert.rejects(add(paths, run, 'add git:github.com/owner/repo'), /could not read the default branch/)
+  assert.equal(calls.some((call) => call.command === 'git' && call.args[0] === 'switch'), false)
 })
 
 test('resolves an npm source to its repository.url, stripping the git+ prefix', async () => {
@@ -122,7 +122,7 @@ test('resolves an npm source to its repository.url, stripping the git+ prefix', 
   await add(paths, run, 'add npm:pi-sandbox@1.2.0')
   const settings = JSON.parse(readFileSync(join(paths.agentDir, 'settings.json'), 'utf8'))
   assert.deepEqual(settings.packages, [EXTENDER, 'npm:pi-sandbox@1.2.0'])
-  assert.deepEqual(calls[2].args, ['clone', '-b', 'main', 'https://github.com/carderne/pi-sandbox.git', 'pi-sandbox'])
+  assert.deepEqual(calls.find((call) => call.command === 'git' && call.args[0] === 'clone')?.args, ['clone', 'https://github.com/carderne/pi-sandbox.git', 'pi-sandbox'])
 })
 
 test('aborts an npm add when npm lists no repository.url, and writes nothing', async () => {
