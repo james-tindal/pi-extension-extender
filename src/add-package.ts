@@ -5,12 +5,13 @@ import { DefaultPackageManager, getAgentDir, SettingsManager } from '@earendil-w
 import { addPackageEntry, hasEntry, listsExtender, orderExtenderBeforeCovered, overrideWarning } from './settings-doctor.ts'
 import { npmPackageName, npmRepositoryUrl, run, upstreamFor, type Run } from './prepare-upstream.ts'
 
-export async function addPackage({ tokens, root, agentDir, cwd, run }: {
+export async function addPackage({ tokens, root, agentDir, cwd, run, report = () => {} }: {
   tokens: string[]
   root: string
   agentDir: string
   cwd: string
   run: Run
+  report?: (message: string) => void
 }): Promise<string | undefined> {
   const local = tokens.includes('-l') || tokens.includes('--local')
   const source = tokens.find((token) => token.startsWith('git:') || token.startsWith('npm:'))
@@ -24,6 +25,7 @@ export async function addPackage({ tokens, root, agentDir, cwd, run }: {
   if (source.startsWith('git:')) {
     url = `https://${source.slice('git:'.length)}.git`
   } else {
+    report(`looking up ${source} on npm`)
     const repository = await npmRepositoryUrl(run, root, source)
     if (!repository) throw new Error(`${npmPackageName(source)} lists no repository.url on npm`)
     url = repository.replace(/^git\+/, '')
@@ -31,9 +33,18 @@ export async function addPackage({ tokens, root, agentDir, cwd, run }: {
   const name = basename(url).replace(/\.git$/, '')
   const checkout = join(root, name)
   if (existsSync(checkout)) throw new Error(`${checkout} already exists`)
-  if (!(await hasEntry(targetPath, source))) await addPackageEntry(targetPath, source)
-  await run(root, 'git', ['clone', url, name])
-  await run(checkout, 'git', ['switch', '-c', 'local', '--track', 'origin/main'])
+  if (!(await hasEntry(targetPath, source))) {
+    report(`adding ${source} to ${targetPath}`)
+    await addPackageEntry(targetPath, source)
+  }
+  const defaultBranch = await run(root, 'git', ['ls-remote', '--symref', url, 'HEAD'])
+  const match = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(defaultBranch)
+  if (!match) throw new Error(`Could not determine the default branch for ${url}`)
+  const branch = match[1]
+  report(`cloning ${url} into ${checkout}`)
+  await run(root, 'git', ['clone', '-b', branch, url, name])
+  report(`creating local branch in ${checkout}`)
+  await run(checkout, 'git', ['switch', '-c', 'local', branch])
   return checkout
 }
 
@@ -92,16 +103,18 @@ export async function orderCheck({ agentDir, cwd, root, packages }: {
   return orderExtenderBeforeCovered({ agentDir, cwd, isCovered: await coveredBy(root, current), hasOverride: overridden(root, current), nameOf: folderOf(current) })
 }
 
-export async function addCommand({ tokens, root, agentDir, cwd, packages }: {
+export async function addCommand({ tokens, root, agentDir, cwd, packages, report = () => {} }: {
   tokens: string[]
   root: string
   agentDir: string
   cwd: string
   packages: DefaultPackageManager
+  report?: (message: string) => void
 }): Promise<{ text: string; level: 'info' | 'warning' }[]> {
   const messages: { text: string; level: 'info' | 'warning' }[] = []
-  const checkout = await addPackage({ tokens, root, agentDir, cwd, run })
+  const checkout = await addPackage({ tokens, root, agentDir, cwd, run, report })
   if (checkout === undefined) throw new Error('Add completed without creating a checkout')
+  report(`installing dependencies in ${checkout}`)
   await installDependencies(packages, checkout)
   messages.push({ text: `Checkout: ${checkout}`, level: 'info' })
   const order = await orderCheck({ agentDir, cwd, root, packages })

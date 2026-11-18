@@ -119,11 +119,15 @@ export default async function extensionExtender(pi: ExtensionAPI) {
         const tokens = args.trim().split(/\s+/)
         const [subcommand] = tokens
         if (subcommand === 'add') {
+          const report = (message: string) => ctx.ui.setStatus('extension-extender-add', message)
+          report('starting add')
           try {
-            const messages = await addCommand({ tokens, root, agentDir, cwd: process.cwd(), packages })
+            const messages = await addCommand({ tokens, root, agentDir, cwd: process.cwd(), packages, report })
+            ctx.ui.setStatus('extension-extender-add', undefined)
             if (messages.length === 0) throw new Error('Add completed without creating a checkout or reporting a result')
             for (const message of messages) ctx.ui.notify(message.text, message.level)
           } catch (error) {
+            ctx.ui.setStatus('extension-extender-add', undefined)
             ctx.ui.notify(`extension-extender add failed: ${error instanceof Error ? error.message : String(error)}`, 'error')
           }
           return
