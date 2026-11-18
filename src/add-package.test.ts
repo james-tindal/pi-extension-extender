@@ -82,13 +82,17 @@ test('aborts when the checkout folder already exists, and writes nothing', async
   assert.deepEqual(calls, [])
 })
 
-test('fails when the entry already exists instead of silently skipping checkout creation', async () => {
+test('clones the package without duplicating an existing settings entry', async () => {
   const content = JSON.stringify({ packages: [EXTENDER, 'git:github.com/owner/repo'] })
   const paths = setup({ global: content })
   const { run, calls } = fakeRun()
-  await assert.rejects(add(paths, run, 'add git:github.com/owner/repo'), /already in .*settings.json; no directory was created/)
+  const checkout = await add(paths, run, 'add git:github.com/owner/repo')
   assert.equal(readFileSync(join(paths.agentDir, 'settings.json'), 'utf8'), content)
-  assert.deepEqual(calls, [])
+  assert.deepEqual(calls.map((call) => call.args), [
+    ['clone', 'https://github.com/owner/repo.git', 'repo'],
+    ['switch', '-c', 'local', '--track', 'origin/main'],
+  ])
+  assert.equal(checkout, join(paths.root, 'repo'))
 })
 
 test('resolves an npm source to its repository.url, stripping the git+ prefix', async () => {

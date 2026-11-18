@@ -31,8 +31,7 @@ export async function addPackage({ tokens, root, agentDir, cwd, run }: {
   const name = basename(url).replace(/\.git$/, '')
   const checkout = join(root, name)
   if (existsSync(checkout)) throw new Error(`${checkout} already exists`)
-  if (await hasEntry(targetPath, source)) throw new Error(`${source} is already in ${targetPath}; no directory was created`)
-  await addPackageEntry(targetPath, source)
+  if (!(await hasEntry(targetPath, source))) await addPackageEntry(targetPath, source)
   await run(root, 'git', ['clone', url, name])
   await run(checkout, 'git', ['switch', '-c', 'local', '--track', 'origin/main'])
   return checkout
