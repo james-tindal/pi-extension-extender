@@ -3,7 +3,7 @@ import { mkdir, readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { DefaultPackageManager, getAgentDir, SettingsManager } from '@earendil-works/pi-coding-agent'
 import { addPackageEntry, hasEntry, listsExtender, orderExtenderBeforeCovered, overrideWarning } from './settings-doctor.ts'
-import { npmPackageName, npmRepositoryUrl, REMOTE, run, upstreamFor, type Run } from './prepare-upstream.ts'
+import { npmPackageName, npmRepositoryUrl, run, upstreamFor, type Run } from './prepare-upstream.ts'
 
 export async function addPackage({ tokens, root, agentDir, cwd, run, report = () => {} }: {
   tokens: string[]
@@ -39,10 +39,8 @@ export async function addPackage({ tokens, root, agentDir, cwd, run, report = ()
   }
   report(`cloning ${url} into ${checkout}`)
   await run(root, 'git', ['clone', url, name])
-  const target = await upstreamFor({ checkout, source, run })
-  if (typeof target !== 'string') throw new Error(`Could not prepare upstream for ${source}: ${target.skipped}`)
-  report(`creating local branch in ${checkout}`)
-  await run(checkout, 'git', ['switch', '-c', 'local', '--track', target])
+  const branch = await run(checkout, 'git', ['rev-parse', '--abbrev-ref', 'HEAD'])
+  if (branch === 'HEAD') throw new Error(`Clone of ${source} has a detached HEAD`)
   return checkout
 }
 

@@ -1,10 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { addPackage } from './add-package.ts'
-import { REMOTE, type Run } from './prepare-upstream.ts'
+import { run as runCommand, upstreamFor, type Run } from './prepare-upstream.ts'
 
 const EXTENDER = 'npm:pi-extension-extender'
 
@@ -21,14 +21,12 @@ function setup({ global, project }: { global?: string; project?: string }) {
   return { agentDir, cwd, root }
 }
 
-function fakeRun(repositories: Record<string, string> = {}, defaultBranch = 'main') {
+function fakeRun(repositories: Record<string, string> = {}, branch = 'main') {
   const calls: { cwd: string; command: string; args: string[] }[] = []
   const run: Run = async (cwd, command, args) => {
     calls.push({ cwd, command, args })
     if (command === 'npm' && args[0] === 'view') return repositories[args[1]] ?? ''
-    if (command === 'git' && args[0] === 'rev-parse' && args[1] === '--abbrev-ref') return 'local'
-    if (command === 'git' && args[0] === 'remote') return REMOTE
-    if (command === 'git' && args[0] === 'ls-remote') return `ref: refs/heads/${defaultBranch}\tHEAD\n0123456789abcdef0123456789abcdef01234567\tHEAD`
+    if (command === 'git' && args[0] === 'rev-parse' && args[1] === '--abbrev-ref') return branch
     return ''
   }
   return { run, calls }
@@ -53,11 +51,6 @@ test('adds a git package to global settings, clones it, and returns the checkout
   assert.deepEqual(calls.map((call) => call.args), [
     ['clone', 'https://github.com/owner/repo.git', 'repo'],
     ['rev-parse', '--abbrev-ref', 'HEAD'],
-    ['remote'],
-    ['remote', 'set-url', REMOTE, 'https://github.com/owner/repo.git'],
-    ['ls-remote', '--symref', 'https://github.com/owner/repo.git', 'HEAD'],
-    ['fetch', '--no-tags', REMOTE, 'main'],
-    ['switch', '-c', 'local', '--track', `${REMOTE}/main`],
   ])
   assert.equal(checkout, join(paths.root, 'repo'))
 })
@@ -77,7 +70,7 @@ test('adds a local package to project settings without needing the extender in g
   await add(paths, run, 'add -l git:github.com/owner/repo')
   const project = JSON.parse(readFileSync(join(paths.cwd, '.pi', 'settings.json'), 'utf8'))
   assert.deepEqual(project.packages, ['git:github.com/owner/repo'])
-  assert.deepEqual(calls.at(-1)?.args, ['switch', '-c', 'local', '--track', `${REMOTE}/main`])
+  assert.equal(calls[0].args[0], 'clone')
 })
 
 test('aborts when the checkout folder already exists, and writes nothing', async () => {
@@ -96,24 +89,49 @@ test('clones the package without duplicating an existing settings entry', async 
   const { run, calls } = fakeRun()
   const checkout = await add(paths, run, 'add git:github.com/owner/repo')
   assert.equal(readFileSync(join(paths.agentDir, 'settings.json'), 'utf8'), content)
-  assert.deepEqual(calls.at(-1)?.args, ['switch', '-c', 'local', '--track', `${REMOTE}/main`])
+  assert.equal(calls[0].args[0], 'clone')
   assert.equal(checkout, join(paths.root, 'repo'))
 })
 
-test('uses the repository default branch when it is not main', async () => {
-  const content = JSON.stringify({ packages: [EXTENDER] })
-  const paths = setup({ global: content })
-  const { run, calls } = fakeRun({}, 'trunk')
-  await add(paths, run, 'add git:github.com/owner/repo')
-  assert.deepEqual(calls.at(-1)?.args, ['switch', '-c', 'local', '--track', `${REMOTE}/trunk`])
+test('keeps the cloned branch and rebases local commits onto upstream updates', async () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'extender-git-'))
+  try {
+    const upstream = join(fixture, 'upstream')
+    const agentDir = join(fixture, 'agent')
+    const root = join(agentDir, 'extension-extender')
+    const cwd = join(fixture, 'project')
+    mkdirSync(upstream)
+    mkdirSync(root, { recursive: true })
+    mkdirSync(cwd)
+    writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ packages: [EXTENDER, 'npm:fixture'] }))
+    const git = (dir: string, args: string[]) => runCommand(dir, 'git', args, { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' })
+    await git(upstream, ['init', '-b', 'trunk'])
+    await git(upstream, ['commit', '--allow-empty', '-m', 'base'])
+    const run: Run = (dir, command, args, env) => command === 'npm' && args[0] === 'view'
+      ? Promise.resolve(upstream)
+      : runCommand(dir, command, args, env)
+    const checkout = await add({ agentDir, root, cwd }, run, 'add npm:fixture')
+    assert.equal(typeof checkout, 'string')
+    if (checkout === undefined) throw new Error('Expected a repository directory')
+    assert.equal(await git(checkout, ['branch', '--show-current']), 'trunk')
+    assert.equal(await git(checkout, ['branch', '--format=%(refname:short)']), 'trunk')
+    await git(checkout, ['commit', '--allow-empty', '-m', 'local-change'])
+    await git(upstream, ['commit', '--allow-empty', '-m', 'upstream-change'])
+    const target = await upstreamFor({ checkout, source: 'npm:fixture', run })
+    assert.equal(target, 'extension-extender-upstream/trunk')
+    if (typeof target !== 'string') throw new Error(target.skipped)
+    await git(checkout, ['-c', 'rebase.updateRefs=false', 'rebase', target])
+    assert.equal(await git(checkout, ['branch', '--show-current']), 'trunk')
+    assert.equal(await git(checkout, ['log', '-3', '--format=%s']), 'local-change\nupstream-change\nbase')
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
 })
 
-test('fails clearly when the repository default branch cannot be read', async () => {
-  const content = JSON.stringify({ packages: [EXTENDER] })
-  const paths = setup({ global: content })
-  const { run, calls } = fakeRun({}, '')
-  await assert.rejects(add(paths, run, 'add git:github.com/owner/repo'), /could not read the default branch/)
-  assert.equal(calls.some((call) => call.command === 'git' && call.args[0] === 'switch'), false)
+test('fails clearly when the clone has a detached HEAD', async () => {
+  const paths = setup({ global: JSON.stringify({ packages: [EXTENDER] }) })
+  const { run } = fakeRun({}, 'HEAD')
+  await assert.rejects(add(paths, run, 'add git:github.com/owner/repo'), /detached HEAD/)
 })
 
 test('resolves an npm source to its repository.url, stripping the git+ prefix', async () => {

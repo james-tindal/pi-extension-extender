@@ -25,7 +25,7 @@ const symref = 'ref: refs/heads/main\tHEAD\n0123456789abcdef0123456789abcdef0123
 
 test('prepares a git source: adds the remote, fetches the default branch, and returns its ref', async () => {
   const { run, calls } = fakeRun({
-    'git rev-parse --abbrev-ref HEAD': 'local',
+    'git rev-parse --abbrev-ref HEAD': 'main',
     'git remote': 'origin',
     [`git remote add extension-extender-upstream ${URL}`]: '',
     [`git ls-remote --symref ${URL} HEAD`]: symref,
@@ -39,7 +39,7 @@ test('prepares a git source: adds the remote, fetches the default branch, and re
 test("updates the existing remote's URL instead of adding it again", async () => {
   const { run, calls } = fakeRun({
     'npm view pi-sandbox repository.url': 'git+https://github.com/carderne/pi-sandbox.git',
-    'git rev-parse --abbrev-ref HEAD': 'local',
+    'git rev-parse --abbrev-ref HEAD': 'main',
     'git remote': 'origin\nextension-extender-upstream',
     [`git remote set-url extension-extender-upstream ${URL}`]: '',
     [`git ls-remote --symref ${URL} HEAD`]: symref,
@@ -51,7 +51,7 @@ test("updates the existing remote's URL instead of adding it again", async () =>
 
 test('skips with a message when the remote cannot be reached', async () => {
   const { run } = fakeRun({
-    'git rev-parse --abbrev-ref HEAD': 'local',
+    'git rev-parse --abbrev-ref HEAD': 'main',
     'git remote': '',
     [`git remote add extension-extender-upstream ${URL}`]: '',
     [`git ls-remote --symref ${URL} HEAD`]: new Error('Could not resolve host'),
@@ -67,7 +67,7 @@ test('skips with a message on a detached HEAD, without contacting the remote', a
 
 test('skips with a message when the default branch cannot be read', async () => {
   const { run } = fakeRun({
-    'git rev-parse --abbrev-ref HEAD': 'local',
+    'git rev-parse --abbrev-ref HEAD': 'main',
     'git remote': 'extension-extender-upstream',
     [`git remote set-url extension-extender-upstream ${URL}`]: '',
     [`git ls-remote --symref ${URL} HEAD`]: '',
@@ -77,7 +77,7 @@ test('skips with a message when the default branch cannot be read', async () => 
 
 test('skips with a message when npm cannot be reached for an npm source', async () => {
   const { run, calls } = fakeRun({
-    'git rev-parse --abbrev-ref HEAD': 'local',
+    'git rev-parse --abbrev-ref HEAD': 'main',
     'npm view pi-sandbox repository.url': new Error('ENOTFOUND registry.npmjs.org'),
   })
   await assert.rejects(prepareUpstream({ checkout: '/c', source: 'npm:pi-sandbox', run }), (error) => error instanceof UpdateSkipped && /could not look up npm:pi-sandbox on npm/.test(error.message))
@@ -86,7 +86,7 @@ test('skips with a message when npm cannot be reached for an npm source', async 
 
 test('without a repository URL, commits the latest npm release to the upstream branch when none is recorded', async () => {
   const { run, calls } = fakeRun({
-    'git rev-parse --abbrev-ref HEAD': 'local',
+    'git rev-parse --abbrev-ref HEAD': 'main',
     'npm view pi-x repository.url': '',
     'npm view pi-x dist-tags.latest': '1.2.0',
     'git branch --list extension-extender-upstream': '',
@@ -104,7 +104,7 @@ test('without a repository URL, commits the latest npm release to the upstream b
 
 test('without a repository URL, does not commit when the latest npm release is already the branch tip', async () => {
   const { run, calls } = fakeRun({
-    'git rev-parse --abbrev-ref HEAD': 'local',
+    'git rev-parse --abbrev-ref HEAD': 'main',
     'npm view pi-x repository.url': '',
     'npm view pi-x dist-tags.latest': '1.2.0',
     'git branch --list extension-extender-upstream': '  extension-extender-upstream',
@@ -118,7 +118,7 @@ test('without a repository URL, does not commit when the latest npm release is a
 
 test('without a repository URL, commits a newer release on top of the branch tip', async () => {
   const { run, calls } = fakeRun({
-    'git rev-parse --abbrev-ref HEAD': 'local',
+    'git rev-parse --abbrev-ref HEAD': 'main',
     'npm view pi-x repository.url': '',
     'npm view pi-x dist-tags.latest': '1.2.0',
     'git branch --list extension-extender-upstream': '  extension-extender-upstream',
@@ -137,7 +137,7 @@ test('without a repository URL, commits a newer release on top of the branch tip
 
 test('skips with a message when npm lists no latest version', async () => {
   const { run } = fakeRun({
-    'git rev-parse --abbrev-ref HEAD': 'local',
+    'git rev-parse --abbrev-ref HEAD': 'main',
     'npm view pi-x repository.url': '',
     'npm view pi-x dist-tags.latest': '',
   })
