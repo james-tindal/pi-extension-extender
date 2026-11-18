@@ -31,7 +31,7 @@ export async function addPackage({ tokens, root, agentDir, cwd, run }: {
   const name = basename(url).replace(/\.git$/, '')
   const checkout = join(root, name)
   if (existsSync(checkout)) throw new Error(`${checkout} already exists`)
-  if (await hasEntry(targetPath, source)) return undefined
+  if (await hasEntry(targetPath, source)) throw new Error(`${source} is already in ${targetPath}; no directory was created`)
   await addPackageEntry(targetPath, source)
   await run(root, 'git', ['clone', url, name])
   await run(checkout, 'git', ['switch', '-c', 'local', '--track', 'origin/main'])
@@ -102,10 +102,9 @@ export async function addCommand({ tokens, root, agentDir, cwd, packages }: {
 }): Promise<{ text: string; level: 'info' | 'warning' }[]> {
   const messages: { text: string; level: 'info' | 'warning' }[] = []
   const checkout = await addPackage({ tokens, root, agentDir, cwd, run })
-  if (checkout !== undefined) {
-    await installDependencies(packages, checkout)
-    messages.push({ text: `Checkout: ${checkout}`, level: 'info' })
-  }
+  if (checkout === undefined) throw new Error('Add completed without creating a checkout')
+  await installDependencies(packages, checkout)
+  messages.push({ text: `Checkout: ${checkout}`, level: 'info' })
   const order = await orderCheck({ agentDir, cwd, root, packages })
   for (const fix of order.fixes) messages.push({ text: fix, level: 'warning' })
   for (const source of order.overrides) messages.push({ text: overrideWarning(folderOf(packages.listConfiguredPackages())(source, 'user')), level: 'warning' })

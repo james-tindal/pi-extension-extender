@@ -82,14 +82,13 @@ test('aborts when the checkout folder already exists, and writes nothing', async
   assert.deepEqual(calls, [])
 })
 
-test('adds nothing when the entry already exists, and returns no checkout', async () => {
+test('fails when the entry already exists instead of silently skipping checkout creation', async () => {
   const content = JSON.stringify({ packages: [EXTENDER, 'git:github.com/owner/repo'] })
   const paths = setup({ global: content })
   const { run, calls } = fakeRun()
-  const checkout = await add(paths, run, 'add git:github.com/owner/repo')
+  await assert.rejects(add(paths, run, 'add git:github.com/owner/repo'), /already in .*settings.json; no directory was created/)
   assert.equal(readFileSync(join(paths.agentDir, 'settings.json'), 'utf8'), content)
   assert.deepEqual(calls, [])
-  assert.equal(checkout, undefined)
 })
 
 test('resolves an npm source to its repository.url, stripping the git+ prefix', async () => {
