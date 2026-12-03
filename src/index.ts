@@ -6,7 +6,6 @@ import { pathToFileURL } from 'node:url'
 import { overrideWarning } from './settings-doctor.ts'
 import { addCommand, coveredBy, folderOf, installDependencies, orderCheck, overridden, packageSetup } from './add-package.ts'
 import { run, upstreamFor } from './prepare-upstream.ts'
-import { progress, statusBoard } from './progress.ts'
 
 function processAlive(pid: number) {
   try {
@@ -17,10 +16,9 @@ function processAlive(pid: number) {
   }
 }
 
-async function acquireLock(lock: string, report: (stage: string) => void) {
+async function acquireLock(lock: string) {
   const pending = `${lock}.${process.pid}`
   await writeFile(pending, String(process.pid))
-  let waiting = false
   try {
     for (;;) {
       try {
@@ -31,8 +29,6 @@ async function acquireLock(lock: string, report: (stage: string) => void) {
       }
       const owner = Number(await readFile(lock, 'utf8').catch(() => ''))
       if (Number.isInteger(owner) && owner > 0 && processAlive(owner)) {
-        if (!waiting) report(`waiting for process ${owner} to complete the update`)
-        waiting = true
         await new Promise((resolve) => setTimeout(resolve, 100))
         continue
       }
@@ -43,14 +39,13 @@ async function acquireLock(lock: string, report: (stage: string) => void) {
   }
 }
 
-async function update({ checkout, source, report, warn, installDependencies }: {
+async function update({ checkout, source, warn, installDependencies, sessionStarted }: {
   checkout: string
   source: string
-  report: (stage: string, done?: boolean) => void
   warn: (message: string) => void
   installDependencies: (cwd: string) => Promise<void>
+  sessionStarted: Promise<void>
 }) {
-  report('checking repository')
   const git = (args: string[]) => run(checkout, 'git', args)
   const top = await git(['rev-parse', '--show-toplevel'])
   if (realpathSync(top) !== realpathSync(checkout)) {
@@ -58,35 +53,33 @@ async function update({ checkout, source, report, warn, installDependencies }: {
   }
   const gitDir = await git(['rev-parse', '--absolute-git-dir'])
   const lock = join(gitDir, 'extension-extender.lock')
-  await acquireLock(lock, report)
+  await acquireLock(lock)
   try {
     for (const state of ['rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD']) {
       if (existsSync(join(gitDir, state))) throw new Error(`${checkout} has an unfinished Git operation.`)
     }
     const target = await upstreamFor({ checkout, source, run })
     if (typeof target !== 'string') {
-      report(`Update skipped: ${target.skipped}`, true)
+      warn(`${basename(checkout)}: Update skipped: ${target.skipped}`)
       return
     }
+    await sessionStarted
     const before = await git(['rev-parse', 'HEAD'])
     if (await git(['rev-list', '--count', `HEAD..${target}`]) !== '0') {
-      report(`rebasing onto ${target}`)
       try {
         await git(['-c', 'rebase.updateRefs=false', 'rebase', target])
       } catch (error) {
         if (!(await git(['diff', '--name-only', '--diff-filter=U']))) throw error
         await git(['rebase', '--abort'])
-        report('Rebase conflict. Update skipped.', true)
         warn(`${basename(checkout)}: Rebase conflict. To resolve: \`cd ${checkout}; git rebase ${target}\``)
         return
       }
     }
     const updated = before !== await git(['rev-parse', 'HEAD'])
     if (!existsSync(join(checkout, 'node_modules')) || updated) {
-      report('installing dependencies')
       await installDependencies(checkout)
     }
-    report(updated ? 'updated' : 'already up to date', true)
+    if (updated) warn(`${basename(checkout)}: Update succeeded.`)
   } finally {
     await rm(lock, { force: true })
   }
@@ -138,42 +131,41 @@ export default async function extensionExtender(pi: ExtensionAPI) {
     const installed = packages.listConfiguredPackages()
     const order = await orderCheck({ agentDir, cwd: process.cwd(), root, packages })
     const warnings: string[] = []
+    const successes: string[] = []
+    const updates: Promise<void>[] = []
+    let startSession: () => void = () => {}
+    const sessionStarted = new Promise<void>((resolve) => { startSession = resolve })
     pi.on('session_start', (_event, ctx) => {
-      if (warnings.length) ctx.ui.notify(['extension-extender', ...warnings.flatMap((warning) => warning.split('\n').map((line) => `  ${line}`))].join('\n'), 'warning')
+      startSession()
+      void Promise.all(updates).then(() => {
+        const messages = [...warnings, ...successes]
+        if (messages.length) ctx.ui.notify(['extension-extender', ...messages.flatMap((message) => message.split('\n').map((line) => `  ${line}`))].join('\n'), 'warning')
+      })
     })
     for (const fix of order.fixes) warnings.push(fix)
     const skipUpdate = new Set(order.overrides.map((source) => folderOf(installed)(source, 'user')))
     for (const name of skipUpdate) warnings.push(overrideWarning(name))
     const folders = (await readdir(root, { withFileTypes: true })).filter((folder) => folder.isDirectory() && !folder.name.startsWith('.'))
-    const board = statusBoard([...folders.map((folder) => folder.name), ''])
     let previousLoad: Promise<void> = Promise.resolve()
-    let loaded = 0
-    const showLoaded = () => board('', `${loaded}/${folders.length} packages loaded`)
-    showLoaded()
     await Promise.all(folders.map((folder) => {
       const checkout = join(root, folder.name)
-      const report = (stage: string) => board(folder.name, stage)
       const source = installed.find((entry) => entry.installedPath && basename(entry.installedPath) === folder.name)?.source
       if (source === undefined) {
-        report('No matching package found. Cannot check for updates.')
         warnings.push(`${folder.name}: found override repository but no matching package in settings.json. Add a matching package to enable updating your override from upstream`)
       }
-      if (skipUpdate.has(folder.name)) report('Package loaded before extension-extender')
+      if (!skipUpdate.has(folder.name) && source !== undefined) {
+        updates.push(update({
+          checkout,
+          source,
+          warn: (message) => (message.endsWith('Update succeeded.') ? successes : warnings).push(message),
+          installDependencies: (cwd) => installDependencies(packages, cwd),
+          sessionStarted,
+        }).catch((error) => {
+          warnings.push(`${folder.name}: update failed: ${error instanceof Error ? error.message : String(error)}`)
+        }))
+      }
       const before = previousLoad
       const load = (async () => {
-        if (!skipUpdate.has(folder.name) && source !== undefined) {
-          try {
-            await update({
-              checkout,
-              source,
-              report,
-              warn: (message) => warnings.push(message),
-              installDependencies: (cwd) => installDependencies(packages, cwd),
-            })
-          } catch (error) {
-            report(`update failed: ${error instanceof Error ? error.message : String(error)}`)
-          }
-        }
         await before
         try {
           const matches = installed.filter((entry) => entry.installedPath && basename(entry.installedPath) === folder.name)
@@ -188,20 +180,15 @@ export default async function extensionExtender(pi: ExtensionAPI) {
               await factory(pi)
             }
           }
-          loaded++
-          showLoaded()
         } catch (error) {
           const message = `Failed to load extension '${checkout}': ${error instanceof Error ? error.message : String(error)}`
-          report(message)
-          pi.on('session_start', (_event, ctx) => ctx.ui.notify(message, 'error'))
+          warnings.push(message)
         }
       })()
       previousLoad = load
       return load
     }))
-    board('', `${loaded}/${folders.length} packages loaded. Done`)
   } catch (error) {
-    progress()
     console.error('extension-extender: startup failed', error)
     process.exit(1)
   }
